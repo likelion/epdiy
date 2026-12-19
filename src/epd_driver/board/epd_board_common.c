@@ -22,7 +22,12 @@ void epd_board_temperature_init_v2() {
 
 static uint32_t adc1_read_raw(void) {
   adc_oneshot_ll_set_channel(ADC_UNIT_1, ADC_CHANNEL);
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+  /* IDF v6 added a bool "en" argument (see hal/adc_ll.h). */
+  adc_oneshot_ll_start(ADC_UNIT_1, true);
+#else
   adc_oneshot_ll_start(ADC_UNIT_1);
+#endif
   while (!adc_oneshot_ll_get_event(ADC_LL_EVENT_ADC1_ONESHOT_DONE)) {}
   adc_oneshot_ll_clear_event(ADC_LL_EVENT_ADC1_ONESHOT_DONE);
   return adc_oneshot_ll_get_raw_result(ADC_UNIT_1);

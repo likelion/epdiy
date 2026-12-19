@@ -18,8 +18,23 @@
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
 #include "esp_private/periph_ctrl.h"
 #include "soc/gpio_periph.h"
+#include "soc/gpio_sig_map.h"
 #else
 #include "driver/periph_ctrl.h"
+#endif
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+#include "esp_rom_gpio.h"
+#endif
+
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+/* IDF v6 dropped PERIPH_I2S1_MODULE from the periph_module_t enum and deleted
+ * soc/dport_reg.h for ESP32. The I2S1 clock gate / reset are fixed DPORT
+ * registers (silicon unchanged); drive them directly, mirroring the classic
+ * ESP32 periph_module_enable()/disable() behaviour. */
+#define DPORT_PERIP_CLK_EN_REG   0x3FF000C0u
+#define DPORT_PERIP_RST_EN_REG   0x3FF000C4u
+#define DPORT_I2S1_CLK_EN        (1u << 21)
+#define DPORT_I2S1_RST           (1u << 21)
 #endif
 
 /// DMA descriptors for front and back line buffer.
@@ -83,7 +98,12 @@ static void gpio_setup_out(int gpio, int sig, bool invert) {
     return;
   PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[gpio], PIN_FUNC_GPIO);
   gpio_set_direction(gpio, GPIO_MODE_DEF_OUTPUT);
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+  /* IDF v6 removed the gpio_matrix_out() wrapper; use the ROM function. */
+  esp_rom_gpio_connect_out_signal(gpio, sig, invert, false);
+#else
   gpio_matrix_out(gpio, sig, invert, false);
+#endif
 }
 
 /// Resets "Start Pulse" signal when the current row output is done.
@@ -183,7 +203,13 @@ void i2s_bus_init(i2s_bus_config *cfg, uint32_t epd_row_width) {
   // store pin in global variable for use in interrupt.
   start_pulse_pin = cfg->start_pulse;
 
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+  *(volatile uint32_t *)DPORT_PERIP_CLK_EN_REG |= DPORT_I2S1_CLK_EN;
+  *(volatile uint32_t *)DPORT_PERIP_RST_EN_REG = DPORT_I2S1_RST; /* assert ... */
+  *(volatile uint32_t *)DPORT_PERIP_RST_EN_REG = 0;              /* ... then release */
+#else
   periph_module_enable(PERIPH_I2S1_MODULE);
+#endif
 
   i2s_dev_t *dev = &I2S1;
 
@@ -311,5 +337,9 @@ void i2s_deinit() {
   rtc_clk_apll_enable(0, 0, 0, 8, 0);
 #endif
 
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+  *(volatile uint32_t *)DPORT_PERIP_CLK_EN_REG &= ~DPORT_I2S1_CLK_EN;
+#else
   periph_module_disable(PERIPH_I2S1_MODULE);
+#endif
 }

@@ -17,6 +17,9 @@
 #else
 #include "rom/gpio.h"
 #endif
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+#include "esp_rom_gpio.h"
+#endif
 #include "esp_intr_alloc.h"
 
 static intr_handle_t gRMT_intr_handle = NULL;
@@ -60,10 +63,27 @@ typedef volatile struct {
 #define RMTMEM (*(rmt_block_mem_t *)0x3FF56800)
 #endif
 
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+/* IDF v6 dropped PERIPH_RMT_MODULE from the periph_module_t enum and deleted
+ * soc/dport_reg.h for ESP32. The RMT clock gate / reset are fixed DPORT
+ * registers (the silicon is unchanged); drive them directly, mirroring
+ * hal/rmt_ll.h's rmt_ll_reset_register() and periph_module_enable(). */
+#define DPORT_PERIP_CLK_EN_REG  0x3FF000C0u
+#define DPORT_PERIP_RST_EN_REG  0x3FF000C4u
+#define DPORT_RMT_CLK_EN        (1u << 9)
+#define DPORT_RMT_RST           (1u << 9)
+#endif
+
 void rmt_pulse_init(gpio_num_t pin) {
 
   /* Enable RMT peripheral clock */
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+  *(volatile uint32_t *)DPORT_PERIP_CLK_EN_REG |= DPORT_RMT_CLK_EN;
+  *(volatile uint32_t *)DPORT_PERIP_RST_EN_REG = DPORT_RMT_RST; /* assert ... */
+  *(volatile uint32_t *)DPORT_PERIP_RST_EN_REG = 0;             /* ... then release */
+#else
   periph_module_enable(PERIPH_RMT_MODULE);
+#endif
 
   /* Use RMTMEM instead of FIFO */
   RMT.apb_conf.fifo_mask = 1;
@@ -87,7 +107,12 @@ void rmt_pulse_init(gpio_num_t pin) {
   /* Route GPIO to RMT channel 1 output signal */
   PIN_FUNC_SELECT(GPIO_PIN_MUX_REG[pin], PIN_FUNC_GPIO);
   gpio_set_direction(pin, GPIO_MODE_OUTPUT);
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+  /* IDF v6 removed the gpio_matrix_out() wrapper; use the ROM function. */
+  esp_rom_gpio_connect_out_signal(pin, RMT_SIG_OUT0_IDX + RMT_CHANNEL, false, false);
+#else
   gpio_matrix_out(pin, RMT_SIG_OUT0_IDX + RMT_CHANNEL, false, false);
+#endif
 
   /* Register interrupt — replaces rmt_set_tx_intr_en() */
   esp_intr_alloc(ETS_RMT_INTR_SOURCE, ESP_INTR_FLAG_LEVEL3,
